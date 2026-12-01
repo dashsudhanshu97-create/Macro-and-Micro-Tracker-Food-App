@@ -136,6 +136,14 @@ function emptyNutrients() {
 let meals = [];
 let mealIdCounter = 0;
 
+// Daily history is stored as an array of finalized versions for each date.
+let activeDate = getDateKey(new Date());
+let isDayLocked = false;
+let dayHistory = {};
+let dayDrafts = {};
+let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+let selectedCalendarDate = activeDate;
+
 // ===== DOM References =====
 const mealsGrid = document.getElementById('meals-grid');
 const btnAddMeal = document.getElementById('btn-add-meal');
@@ -155,27 +163,53 @@ document.addEventListener('DOMContentLoaded', async () => {
         console.error("Error loading CSV:", e);
     }
 
-    // Load from localStorage
+    // Load daily drafts and finalized history.
     loadState();
+    activeDate = getDateKey(new Date());
+    const todayRecord = getLatestRecord(activeDate);
+
+    if (todayRecord) {
+        meals = cloneMeals(todayRecord.meals || []);
+        isDayLocked = true;
+    } else {
+        meals = cloneMeals(dayDrafts[activeDate] || []);
+        isDayLocked = false;
+    }
 
     if (meals.length === 0) {
-        // Start with one default meal
         addMeal();
     } else {
         renderAllMeals();
     }
 
     updateDailySummary();
+    updateDayControls();
+    updateCalendarButton();
 
     // Start micronutrients expanded
     const section = document.getElementById('micro-section');
     if (section) section.classList.add('expanded');
 });
 
-btnAddMeal.addEventListener('click', () => addMeal());
+btnAddMeal.addEventListener('click', () => {
+    if (!isDayLocked) addMeal();
+});
+
+const btnFinishDay = document.getElementById('btn-finish-day');
+const btnEditDay = document.getElementById('btn-edit-day');
+const btnCalendar = document.getElementById('btn-calendar');
+const calendarModal = document.getElementById('calendar-modal');
+
+btnFinishDay.addEventListener('click', finishDay);
+btnEditDay.addEventListener('click', editDay);
+btnCalendar.addEventListener('click', openCalendar);
 
 // ===== Meal Management =====
 function addMeal() {
+    if (isDayLocked) {
+        showToast("This day is finished. Click Edit Day first.");
+        return;
+    }
     const mealIndex = meals.length;
     const meal = {
         id: ++mealIdCounter,
@@ -197,6 +231,7 @@ function addMeal() {
 }
 
 function duplicateMeal(mealId) {
+    if (isDayLocked) return;
     const sourceIndex = meals.findIndex(m => m.id === mealId);
     if (sourceIndex === -1) return;
 
@@ -225,6 +260,7 @@ function duplicateMeal(mealId) {
 }
 
 function deleteMeal(mealId) {
+    if (isDayLocked) return;
     meals = meals.filter(m => m.id !== mealId);
     const card = document.querySelector(`[data-meal-id="${mealId}"]`);
     if (card) {
@@ -437,6 +473,7 @@ document.addEventListener('click', (e) => {
 // ===== Event Binding =====
 function bindMealCardEvents(card, meal) {
     card.addEventListener('click', (e) => {
+        if (isDayLocked) return;
         const target = e.target.closest('[data-action]');
         if (!target) return;
 
@@ -819,31 +856,276 @@ function showToast(message) {
     toastTimeout = setTimeout(() => toast.classList.remove('visible'), 2500);
 }
 
-// ===== Persistence =====
+// ===== Daily History, Calendar and Persistence =====
+function getDateKey(date) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+}
+
+function cloneMeals(source) {
+    return JSON.parse(JSON.stringify(source || []));
+}
+
+function getLatestRecord(dateKey) {
+    const versions = dayHistory[dateKey];
+    return versions && versions.length ? versions[versions.length - 1] : null;
+}
+
+function getTotalsForMeals(mealList) {
+    const totals = emptyNutrients();
+    mealList.forEach(meal => {
+        const mealTotals = calcMealMacros(meal);
+        Object.keys(totals).forEach(key => { totals[key] += mealTotals[key] || 0; });
+    });
+    return totals;
+}
+
 function saveState() {
-    const stateToSave = meals.map(m => ({
-        id: m.id,
-        name: m.name,
-        emoji: m.emoji,
-        foods: m.foods,
-        expanded: m.expanded
-    }));
-    localStorage.setItem('nutritrack_meals', JSON.stringify(stateToSave));
-    localStorage.setItem('nutritrack_mealIdCounter', mealIdCounter);
+    dayDrafts[activeDate] = cloneMeals(meals);
+    localStorage.setItem('nutritrack_dayHistory', JSON.stringify(dayHistory));
+    localStorage.setItem('nutritrack_dayDrafts', JSON.stringify(dayDrafts));
+    localStorage.setItem('nutritrack_activeDate', activeDate);
+    localStorage.setItem('nutritrack_mealIdCounter', String(mealIdCounter));
 }
 
 function loadState() {
     try {
-        const saved = localStorage.getItem('nutritrack_meals');
+        dayHistory = JSON.parse(localStorage.getItem('nutritrack_dayHistory') || '{}');
+        dayDrafts = JSON.parse(localStorage.getItem('nutritrack_dayDrafts') || '{}');
         const savedCounter = localStorage.getItem('nutritrack_mealIdCounter');
-        if (saved) {
-            meals = JSON.parse(saved);
+        if (savedCounter) mealIdCounter = parseInt(savedCounter, 10) || 0;
+
+        // Migrate the previous single-day save into today's draft.
+        const legacyMeals = localStorage.getItem('nutritrack_meals');
+        if (legacyMeals && !dayDrafts[getDateKey(new Date())] && !getLatestRecord(getDateKey(new Date()))) {
+            dayDrafts[getDateKey(new Date())] = JSON.parse(legacyMeals);
         }
-        if (savedCounter) {
-            mealIdCounter = parseInt(savedCounter);
-        }
-    } catch (e) {
-        meals = [];
+    } catch (error) {
+        console.error("Could not load saved tracking history:", error);
+        dayHistory = {};
+        dayDrafts = {};
         mealIdCounter = 0;
     }
+}
+
+function updateDayControls() {
+    btnFinishDay.disabled = isDayLocked;
+    btnEditDay.disabled = !isDayLocked;
+    btnAddMeal.disabled = isDayLocked;
+    document.querySelectorAll('.meal-card input, .meal-card button').forEach(control => {
+        control.disabled = isDayLocked;
+    });
+    const status = document.getElementById('day-status');
+    if (status) {
+        status.textContent = isDayLocked ? 'Day finalized' : 'Editing day';
+        status.className = isDayLocked ? 'day-status is-locked' : 'day-status is-editing';
+    }
+    const dateLabel = document.getElementById('active-date-label');
+    if (dateLabel) {
+        dateLabel.textContent = new Date(activeDate + 'T12:00:00').toLocaleDateString(undefined, {
+            weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+        });
+    }
+}
+
+function finishDay() {
+    if (isDayLocked) return;
+    const snapshotMeals = cloneMeals(meals);
+    const snapshot = {
+        savedAt: new Date().toISOString(),
+        meals: snapshotMeals,
+        totals: getTotalsForMeals(snapshotMeals)
+    };
+
+    if (!dayHistory[activeDate]) dayHistory[activeDate] = [];
+    dayHistory[activeDate].push(snapshot);
+    isDayLocked = true;
+    saveState();
+    updateDayControls();
+    updateCalendarButton();
+    renderCalendar();
+    showToast(dayHistory[activeDate].length > 1
+        ? 'Day updated. Previous version preserved.'
+        : 'Day finalized and saved.');
+}
+
+function editDay() {
+    if (!isDayLocked) return;
+    isDayLocked = false;
+    updateDayControls();
+    showToast('Day unlocked. Finish again to save your changes.');
+}
+
+function switchToDate(dateKey) {
+    if (dateKey === activeDate) return;
+    // Preserve the current in-progress draft before changing dates.
+    saveState();
+    activeDate = dateKey;
+    selectedCalendarDate = dateKey;
+
+    const record = getLatestRecord(dateKey);
+    if (record) {
+        meals = cloneMeals(record.meals || []);
+        isDayLocked = true;
+    } else {
+        meals = cloneMeals(dayDrafts[dateKey] || []);
+        isDayLocked = false;
+    }
+
+    if (meals.length === 0) {
+        meals = [{
+            id: ++mealIdCounter,
+            name: MEAL_NAMES_DEFAULT[0],
+            emoji: MEAL_EMOJIS[0],
+            foods: [{ foodKey: '', qty: '' }],
+            expanded: true
+        }];
+    }
+
+    renderAllMeals();
+    updateDailySummary();
+    updateDayControls();
+    saveState();
+    closeCalendar();
+}
+
+function updateCalendarButton() {
+    const count = Object.keys(dayHistory).length;
+    const label = document.getElementById('calendar-saved-count');
+    if (label) label.textContent = count ? `${count} days saved` : 'View history';
+}
+
+function openCalendar() {
+    selectedCalendarDate = activeDate;
+    calendarMonth = new Date(Number(activeDate.slice(0, 4)), Number(activeDate.slice(5, 7)) - 1, 1);
+    calendarModal.classList.add('open');
+    calendarModal.setAttribute('aria-hidden', 'false');
+    renderCalendar();
+}
+
+function closeCalendar() {
+    calendarModal.classList.remove('open');
+    calendarModal.setAttribute('aria-hidden', 'true');
+}
+
+function renderCalendar() {
+    const monthLabel = document.getElementById('calendar-month-label');
+    const grid = document.getElementById('calendar-days');
+    const historyPanel = document.getElementById('calendar-version-history');
+    if (!monthLabel || !grid) return;
+
+    monthLabel.textContent = calendarMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    grid.innerHTML = '';
+
+    const firstDay = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
+    const offset = firstDay.getDay();
+    const daysInMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0).getDate();
+
+    for (let i = 0; i < offset; i++) {
+        const blank = document.createElement('span');
+        blank.className = 'calendar-blank';
+        grid.appendChild(blank);
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+        const date = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), day);
+        const key = getDateKey(date);
+        const record = getLatestRecord(key);
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = 'calendar-day' +
+            (key === selectedCalendarDate ? ' selected' : '') +
+            (record ? ' has-record' : '');
+        cell.dataset.date = key;
+        cell.innerHTML = `<span>${day}</span>${record ? `<small>${Math.round(record.totals.calories)} kcal</small>` : ''}`;
+        cell.addEventListener('click', () => {
+            selectedCalendarDate = key;
+            renderCalendar();
+        });
+        grid.appendChild(cell);
+    }
+
+    const versions = dayHistory[selectedCalendarDate] || [];
+    if (historyPanel) {
+        if (!versions.length) {
+            historyPanel.innerHTML = '<p class="calendar-empty">No finalized record for this date yet.</p>';
+        } else {
+            historyPanel.innerHTML = `<h3>Saved versions</h3>` + versions.map((version, index) => {
+                const when = new Date(version.savedAt).toLocaleString();
+                const t = version.totals;
+                return `<div class="version-row">
+                    <div><strong>Version ${index + 1}</strong><small>${when}</small></div>
+                    <div class="version-values"><strong>${Math.round(t.calories)} kcal</strong><small>P ${t.protein.toFixed(1)}g · C ${t.carbs.toFixed(1)}g · F ${t.fat.toFixed(1)}g</small></div>
+                    ${index === versions.length - 1 ? '<span class="latest-tag">Latest</span>' : ''}
+                </div>`;
+            }).join('');
+        }
+    }
+}
+
+document.getElementById('calendar-prev').addEventListener('click', () => {
+    calendarMonth.setMonth(calendarMonth.getMonth() - 1);
+    renderCalendar();
+});
+document.getElementById('calendar-next').addEventListener('click', () => {
+    calendarMonth.setMonth(calendarMonth.getMonth() + 1);
+    renderCalendar();
+});
+document.getElementById('calendar-close').addEventListener('click', closeCalendar);
+calendarModal.addEventListener('click', event => {
+    if (event.target === calendarModal) closeCalendar();
+});
+document.getElementById('calendar-load-date').addEventListener('click', () => {
+    switchToDate(selectedCalendarDate);
+});
+document.getElementById('calendar-export-csv').addEventListener('click', exportHistoryCSV);
+document.getElementById('calendar-export-json').addEventListener('click', exportHistoryJSON);
+
+function downloadFile(filename, content, type) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+}
+
+function csvCell(value) {
+    return '"' + String(value ?? '').replace(/"/g, '""') + '"';
+}
+
+function exportHistoryCSV() {
+    const rows = [[
+        'date','version','saved_at','meal','food','quantity','unit',
+        'calories','protein_g','carbs_g','fat_g','fiber_g'
+    ]];
+    Object.keys(dayHistory).sort().forEach(dateKey => {
+        dayHistory[dateKey].forEach((version, versionIndex) => {
+            version.meals.forEach(meal => {
+                meal.foods.forEach(item => {
+                    const food = FOOD_DB[item.foodKey];
+                    const nutrients = calcFoodMacros(item.foodKey, item.qty);
+                    rows.push([
+                        dateKey, versionIndex + 1, version.savedAt, meal.name,
+                        food ? food.name : item.foodKey, item.qty, food ? food.unit : '',
+                        nutrients.calories.toFixed(2), nutrients.protein.toFixed(2),
+                        nutrients.carbs.toFixed(2), nutrients.fat.toFixed(2), nutrients.fiber.toFixed(2)
+                    ]);
+                });
+            });
+        });
+    });
+    const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n');
+    downloadFile('nutritrack-history.csv', csv, 'text/csv;charset=utf-8;');
+}
+
+function exportHistoryJSON() {
+    downloadFile(
+        'nutritrack-history-backup.json',
+        JSON.stringify({ dayHistory, dayDrafts }, null, 2),
+        'application/json'
+    );
 }
