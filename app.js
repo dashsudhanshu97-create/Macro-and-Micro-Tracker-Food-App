@@ -196,6 +196,34 @@ function addMeal() {
     }, 100);
 }
 
+function duplicateMeal(mealId) {
+    const sourceIndex = meals.findIndex(m => m.id === mealId);
+    if (sourceIndex === -1) return;
+
+    const sourceMeal = meals[sourceIndex];
+    const duplicatedMeal = {
+        ...sourceMeal,
+        id: ++mealIdCounter,
+        name: `${sourceMeal.name} (Copy)`,
+        foods: sourceMeal.foods.map(food => ({ ...food })),
+        expanded: true
+    };
+
+    // Keep the duplicate directly below the meal it was copied from.
+    meals.splice(sourceIndex + 1, 0, duplicatedMeal);
+    renderMealCard(duplicatedMeal);
+
+    const sourceCard = document.querySelector(`[data-meal-id="${mealId}"]`);
+    const duplicateCard = document.querySelector(`[data-meal-id="${duplicatedMeal.id}"]`);
+    if (sourceCard && duplicateCard) {
+        sourceCard.insertAdjacentElement('afterend', duplicateCard);
+    }
+
+    updateDailySummary();
+    saveState();
+    showToast("Meal duplicated");
+}
+
 function deleteMeal(mealId) {
     meals = meals.filter(m => m.id !== mealId);
     const card = document.querySelector(`[data-meal-id="${mealId}"]`);
@@ -300,6 +328,10 @@ function buildMealCardHTML(meal) {
                     </div>
                 </div>
                 <div class="meal-actions">
+                    <button class="btn-duplicate-meal" data-action="duplicate-meal" title="Duplicate this meal">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="8" y="8" width="13" height="13" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M16 8V5C16 3.895 15.105 3 14 3H5C3.895 3 3 3.895 3 5V14C3 15.105 3.895 16 5 16H8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                        Duplicate Meal
+                    </button>
                     <button class="btn-delete-meal" data-action="delete-meal">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M3 6H5H21M8 6V4C8 3.44772 8.44772 3 9 3H15C15.5523 3 16 3.44772 16 4V6M19 6V20C19 20.5523 18.5523 21 18 21H6C5.44772 21 5 20.5523 5 20V6H19Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
                         Delete Meal
@@ -432,6 +464,10 @@ function bindMealCardEvents(card, meal) {
             } else {
                 showToast("A meal needs at least one food item");
             }
+        }
+
+        if (action === 'duplicate-meal') {
+            duplicateMeal(meal.id);
         }
 
         if (action === 'delete-meal') {
